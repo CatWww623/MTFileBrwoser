@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>MTFileBrowser</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\App.ico</ApplicationIcon>
+    <Version>0.2.51</Version>
+    <StartupObject>MTFileBrowser.App.Program</StartupObject>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../MTFileBrowser.Core/MTFileBrowser.Core.csproj" /></ItemGroup>
+  <ItemGroup>
+    <Resource Include="Assets\App.ico" />
+    <Resource Include="Assets\App.png" />
+    <EmbeddedResource Include="Assets\PinyinInitials.br" LogicalName="PinyinInitials.br" />
+    <EmbeddedResource Include="Assets\Unihan-LICENSE.txt" LogicalName="Unihan-LICENSE.txt" />
+  </ItemGroup>
+</Project>
