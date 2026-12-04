@@ -4,6 +4,7 @@ namespace MTFileBrowser.App;
 internal sealed record VolumeIndexStatus(string Message, int Owner, int Worker, string Request)
 {
     internal bool Failed => Message.StartsWith("失败：", StringComparison.Ordinal);
+    internal bool Watching => Message.EndsWith(" · 增量监视运行中", StringComparison.Ordinal);
 
     internal bool IsLive()
     {

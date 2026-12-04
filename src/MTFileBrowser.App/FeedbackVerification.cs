@@ -261,6 +261,43 @@ internal static class FeedbackVerification
         check(!app.Store.Load().Favorites.Any(favorite => favorite.Group == newName) && TopOrder().SequenceEqual(beforeDeleteOrder.Where(group => group != newName)) && TopOrder().SequenceEqual(SideOrder()) && File.Exists(document) && Directory.Exists(folder), "确认只删除所选分组的收藏快捷方式，保留其他分组和真实文件");
     }
 
+    internal static async Task VerifySearchSizes(BrowserApplication app, MainWindow window, string fixture, List<string> results)
+    {
+        string scope = Path.Combine(fixture, "search-sizes");
+        string nested = Directory.CreateDirectory(Path.Combine(scope, "nested")).FullName;
+        string nonempty = Path.Combine(nested, "full-size-check.txt");
+        string empty = Path.Combine(nested, "empty-size-check.txt");
+        string missing = Path.Combine(nested, "missing-size-check.txt");
+        string outside = Path.Combine(fixture, "outside-size-check.txt");
+        File.WriteAllBytes(nonempty, new byte[17]);
+        File.WriteAllBytes(empty, []);
+        File.WriteAllBytes(outside, new byte[31]);
+        await window.Navigate(window.Current!, scope);
+        var mode = (ComboBox)typeof(MainWindow).GetField("searchMode", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+        var box = (TextBox)typeof(MainWindow).GetField("search", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!;
+        FileEntry? Row(string path) => window.Current?.List.Items.OfType<FileEntry>().SingleOrDefault(entry => entry.Location == path);
+
+        mode.SelectedIndex = 1;
+        box.Text = "size-check.txt";
+        await WaitFor(() => Row(nonempty)?.SizeText == "17 B" && Row(empty)?.SizeText == "0 B", "递归扫描显示实际大小和空文件");
+        results.Add("包含子目录的直接扫描显示实际大小和空文件");
+
+        var snapshot = new SearchIndex();
+        snapshot.Replace(fixture, new[] { nonempty, empty, missing, outside }.Select(path => new IndexedName(path, false)));
+        string saved = Path.Combine(fixture, "search-sizes.mtidx");
+        snapshot.SaveSource(fixture, saved);
+        app.Index.LoadSource(saved);
+        box.Text = "size-check";
+        await WaitFor(() => Row(nonempty)?.SizeText == "17 B" && Row(empty)?.SizeText == "0 B"
+            && Row(missing)?.SizeText == "" && Row(outside) == null, "包含子目录使用已有索引时显示文件大小");
+        results.Add("包含子目录使用原格式索引时区分非空、空文件和失效记录");
+
+        mode.SelectedIndex = 2;
+        await WaitFor(() => Row(nonempty)?.SizeText == "17 B" && Row(empty)?.SizeText == "0 B"
+            && Row(missing)?.SizeText == "" && Row(outside)?.SizeText == "31 B", "全盘索引显示文件大小");
+        results.Add("全盘索引跨目录显示实际大小，失效记录留空");
+    }
+
     private static void Click(ContextMenu menu, string header)
     {
         menu.Items.OfType<MenuItem>().Single(item => Equals(item.Header, header)).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));

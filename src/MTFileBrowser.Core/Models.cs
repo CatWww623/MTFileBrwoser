@@ -7,7 +7,8 @@ public sealed record FileEntry(string Name, string Location, bool IsFolder, long
     public DateTime? DeletedAtUtc { get; init; }
     public string DeletedAtText => DeletedAtUtc?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "";
     public string? RecycleIdentity { get; init; }
-    public string SizeText => IsFolder ? "" : FormatSize(Size);
+    public bool SizeKnown { get; init; } = true;
+    public string SizeText => IsFolder || !SizeKnown ? "" : FormatSize(Size);
     public string ModifiedText => Modified == default ? "" : Modified.ToString("yyyy-MM-dd HH:mm");
     public string Symbol => IsFolder ? "📁" : Path.GetExtension(Name).ToLowerInvariant() switch
     {

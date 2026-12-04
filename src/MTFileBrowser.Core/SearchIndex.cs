@@ -68,12 +68,16 @@ public sealed class SearchIndex
                 }
 
                 var name = Path.GetFileName(entry.Path.TrimEnd('\\'));
-                if (!terms.All(term => name.Contains(term, StringComparison.OrdinalIgnoreCase)))
+                if (!terms.All(term => name.Contains(term, StringComparison.OrdinalIgnoreCase)) || found.ContainsKey(entry.Path))
                 {
                     continue;
                 }
 
-                found.TryAdd(entry.Path, new FileEntry(name, entry.Path, entry.IsFolder, Kind: entry.IsFolder ? "文件夹 · 索引" : "文件 · 索引"));
+                long? size = entry.IsFolder ? null : ReadFileSize(entry.Path);
+                found.Add(entry.Path, new FileEntry(name, entry.Path, entry.IsFolder, size ?? 0, Kind: entry.IsFolder ? "文件夹 · 索引" : "文件 · 索引")
+                {
+                    SizeKnown = size.HasValue
+                });
                 if (found.Count >= limit)
                 {
                     return found.Values.ToList();
@@ -82,6 +86,18 @@ public sealed class SearchIndex
         }
 
         return found.Values.ToList();
+    }
+
+    private static long? ReadFileSize(string path)
+    {
+        try
+        {
+            return new FileInfo(path).Length;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     public void SaveSource(string source, string file)

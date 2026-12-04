@@ -179,11 +179,13 @@ internal sealed class IndexWindow : Window
         {
             var status = VolumeIndexStatus.Read(browser.App.Store.Root, volume);
             bool active = browser.App.IsVolumeIndexRunning(volume, status);
+            bool live = status?.IsLive() == true;
             bool loaded = sources.Contains(volume) && browser.App.Index.Covers(volume);
             controls.Start.IsEnabled = !active;
             controls.Auto.IsChecked = browser.App.IsVolumeAutoEnabled(volume);
             text.Append(volume).Append("  ").Append(loaded ? "快照可搜索" : "暂无可用快照");
-            text.AppendLine(status?.IsLive() == true ? " · 增量监视运行中" : active ? " · 正在启动" : " · 当前未监视");
+            text.AppendLine(live ? status!.Watching ? " · 增量监视运行中" : " · 正在更新索引"
+                : active ? " · 正在启动" : " · 当前未监视");
             if (status?.Message is { Length: > 0 } message)
             {
                 text.AppendLine("  " + message.Replace(" · 增量监视运行中", "", StringComparison.Ordinal));

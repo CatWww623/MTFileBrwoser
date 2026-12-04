@@ -241,6 +241,8 @@ internal static class Program
             store = new SettingsStore(root);
             string indexFolder = Path.Combine(store.Root, "indexes");
             Directory.CreateDirectory(indexFolder);
+            string profilePath = Locations.Normalize(store.Root);
+            string profilePrefix = Path.EndsInDirectorySeparator(profilePath) ? profilePath : profilePath + Path.DirectorySeparatorChar;
             var index = new SearchIndex();
             stage = "连接主程序";
             using var localParent = sharedParent != null || parentId == 0 ? null : Process.GetProcessById(parentId);
@@ -281,8 +283,14 @@ internal static class Program
                 var entries = disk == null ? NtfsIndex.Build(volume, statePath, Progress, stopping.Token, value => stage = value) : NtfsIndex.Build(volume, statePath, Progress, stopping.Token, value => stage = value, disk);
                 if (!ReferenceEquals(entries, previous))
                 {
+                    stage = "生成搜索快照";
+                    Report($"正在生成 {volume} 搜索快照（{entries.Count:N0} 项）…");
+                    // NtfsIndex builds absolute paths from volume records. The profile path is normalized once above.
+                    index.Replace(volume, entries.Where(entry =>
+                        !entry.Path.Equals(profilePath, StringComparison.OrdinalIgnoreCase)
+                        && !entry.Path.StartsWith(profilePrefix, StringComparison.OrdinalIgnoreCase)));
                     stage = "写入索引快照";
-                    index.Replace(volume, entries.Where(x => !Locations.IsWithin(x.Path, store.Root)));
+                    Report($"正在保存 {volume} 搜索快照（{index.Count:N0} 项）…");
                     index.SaveSource(volume, Path.Combine(indexFolder, name + ".mtidx"));
                     Report($"完成：{index.Count:N0} 项，{DateTime.Now:yyyy-MM-dd HH:mm:ss}" + (parent != null ? " · 增量监视运行中" : ""));
                     previous = entries;

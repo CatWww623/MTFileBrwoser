@@ -222,7 +222,7 @@ internal sealed class BrowserTab
             {
                 nameof(FileEntry.DeletedAtUtc) => Nullable.Compare(a.DeletedAtUtc, b.DeletedAtUtc),
                 nameof(FileEntry.Modified) => a.Modified.CompareTo(b.Modified),
-                nameof(FileEntry.Size) => a.Size.CompareTo(b.Size),
+                nameof(FileEntry.Size) => Nullable.Compare<long>(a.SizeKnown ? a.Size : null, b.SizeKnown ? b.Size : null),
                 nameof(FileEntry.Kind) => NaturalCompare(a.Kind, b.Kind),
                 "Location" => NaturalCompare(a.Location, b.Location),
                 _ => NaturalCompare(a.Name, b.Name)

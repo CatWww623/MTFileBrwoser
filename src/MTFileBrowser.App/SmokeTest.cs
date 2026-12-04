@@ -75,9 +75,36 @@ internal static class SmokeTest
 
             string fixture = Path.Combine(app.Store.Root, "fixtures");
             Directory.CreateDirectory(fixture);
+            if (Environment.GetCommandLineArgs().Contains("--verify-search-sizes-only"))
+            {
+                await FeedbackVerification.VerifySearchSizes(app, window, fixture, results);
+                FinishSuccess();
+                return;
+            }
+
+            if (Environment.GetCommandLineArgs().Contains("--verify-transfer-scan-only"))
+            {
+                await FastTransferVerification.VerifyScan(fixture, results);
+                FinishSuccess();
+                return;
+            }
             if (Environment.GetCommandLineArgs().Contains("--verify-window-recovery-only"))
             {
                 await WindowRecoveryVerification.Run(app, window, fixture, results);
+                FinishSuccess();
+                return;
+            }
+
+            if (Environment.GetCommandLineArgs().Contains("--verify-transfer-speed-only"))
+            {
+                await FastTransferVerification.VerifySpeedDisplay(window, results);
+                FinishSuccess();
+                return;
+            }
+
+            if (Environment.GetCommandLineArgs().Contains("--verify-fast-transfer-only"))
+            {
+                await FastTransferVerification.Run(window, fixture, results);
                 FinishSuccess();
                 return;
             }

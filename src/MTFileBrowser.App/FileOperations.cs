@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Interop;
 
 namespace MTFileBrowser.App;
-internal sealed record UndoEntry(string Operation, string Source, string Destination, DateTime Time);
+internal sealed record UndoEntry(string Operation, string Source, string Destination, DateTime Time, Func<bool>? CanUndo = null);
 internal static class FileOperations
 {
     internal static readonly List<List<UndoEntry>> Undo = [];
@@ -219,7 +219,7 @@ internal static class FileOperations
         }
     }
 
-    internal static Task<List<UndoEntry>> Execute(IntPtr hwnd, string operation, string[] paths, string? destination = null, string? newName = null, HashSet<string>? completedPaths = null, DeleteBatch? deletion = null, Action<bool>? report = null, Action<bool>? transferIncomplete = null)
+    internal static Task<List<UndoEntry>> Execute(IntPtr hwnd, string operation, string[] paths, string? destination = null, string? newName = null, HashSet<string>? completedPaths = null, DeleteBatch? deletion = null, Action<bool>? report = null, Action<bool>? transferIncomplete = null, FastTransferProgress? fast = null, Func<bool>? canStart = null)
     {
         if (operation == "move" && destination != null && newName == null)
         {
@@ -240,6 +240,18 @@ internal static class FileOperations
         var claims = Claims(operation, paths, destination, newName);
         return ShellAccess.Queues.Submit(queue, () =>
         {
+            if (canStart?.Invoke() == false)
+            {
+                throw new IOException("目标项目在复制后发生变化，已保留现有数据");
+            }
+
+            if (fast != null && destination != null && newName == null && operation is "copy" or "move"
+                && FastTransfer.TryRun(operation, paths, destination, completedPaths, transferIncomplete, fast) is { } fastResult)
+            {
+                return fastResult;
+            }
+
+            fast?.Token.ThrowIfCancellationRequested();
             var objects = new List<object>();
             IFileOperation? op = null;
             var sink = new Sink(completedPaths, deletion);

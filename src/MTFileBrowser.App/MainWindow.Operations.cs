@@ -327,10 +327,13 @@ internal sealed partial class MainWindow
         var origin = Current;
         var completedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool transferIncomplete = false;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(App.Lifetime.Token);
         destination = Locations.Normalize(destination);
+        string[] sources = move ? FileOperations.MoveSources(paths, destination) : paths;
+        using var progressWindow = new FastTransferWindow(this, move ? "移动" : "复制", sources, destination, cancellation);
         try
         {
-            var undo = await FileOperations.Execute(new WindowInteropHelper(this).Handle, move ? "move" : "copy", paths, destination, completedPaths: completedPaths, report: FileOperationStatus(origin, move ? "移动" : "复制"), transferIncomplete: value => transferIncomplete = value);
+            var undo = await FileOperations.Execute(new WindowInteropHelper(this).Handle, move ? "move" : "copy", paths, destination, completedPaths: completedPaths, report: FileOperationStatus(origin, move ? "移动" : "复制"), transferIncomplete: value => transferIncomplete = value, fast: progressWindow.Progress);
             if (undo.Count > 0)
             {
                 FileOperations.Undo.Add(undo);
@@ -348,13 +351,13 @@ internal sealed partial class MainWindow
                     Refresh();
                 }
                 SetStatus(transferIncomplete
-                    ? "部分项目未完成，请核对源目录和目标目录"
+                    ? "部分项目未完成，请核对源目录和目标目录" + (progressWindow.Progress.Detail is { } detail ? " · " + detail : "")
                     : "文件操作结束；Ctrl+Z 撤销未覆盖的项目，覆盖或目录合并不进入应用撤销记录");
             }
         }
         catch (OperationCanceledException)
         {
-            SetStatus("文件操作已取消");
+            SetStatus("文件操作已取消" + (progressWindow.Progress.Detail is { } detail ? " · " + detail : ""));
         }
         catch (Exception ex)
         {
@@ -614,7 +617,7 @@ internal sealed partial class MainWindow
             {
                 if (record.Operation == "copy")
                 {
-                    await FileOperations.Execute(new WindowInteropHelper(this).Handle, "delete", [record.Destination]);
+                    await FileOperations.Execute(new WindowInteropHelper(this).Handle, "delete", [record.Destination], canStart: record.CanUndo);
                 }
                 else
                 {

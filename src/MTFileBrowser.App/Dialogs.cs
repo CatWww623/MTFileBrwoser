@@ -120,6 +120,48 @@ internal static class Dialogs
     }
 
     internal static void Error(Window owner, Exception error) => MessageBox.Show(owner, error.Message, "操作未完成", MessageBoxButton.OK, MessageBoxImage.Warning);
+
+    internal static (TransferConflictAction Action, bool Repeat) TransferConflict(Window owner, TransferConflict conflict)
+    {
+        var window = new ThemedWindow
+        {
+            Title = "处理同名冲突", Owner = owner, Width = 540, SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false
+        };
+        var content = new StackPanel { Margin = new Thickness(22, 0, 22, 18) };
+        content.Children.Add(new TextBlock
+        {
+            Text = $"源项目　{conflict.Source}\n目标位置　{conflict.Target}", TextWrapping = TextWrapping.Wrap
+        });
+        var repeat = new CheckBox { Content = "对后续同类冲突应用此选择", Margin = new Thickness(0, 12, 0, 0) };
+        content.Children.Add(repeat);
+        var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+        var result = TransferConflictAction.Cancel;
+        Add("保留两份", TransferConflictAction.KeepBoth);
+        if (conflict.CanReplace)
+        {
+            Add("覆盖目标文件", TransferConflictAction.Replace);
+        }
+        if (conflict.CanMerge)
+        {
+            Add("合并文件夹", TransferConflictAction.Merge);
+        }
+        Add("跳过", TransferConflictAction.Skip);
+        var cancel = Appearance.Button("取消任务", () => window.DialogResult = false);
+        cancel.IsCancel = true;
+        actions.Children.Add(cancel);
+        content.Children.Add(actions);
+        window.Content = content;
+        window.Loaded += (_, _) => cancel.Focus();
+        window.ShowDialog();
+        return (result, repeat.IsChecked == true);
+
+        void Add(string name, TransferConflictAction action) => actions.Children.Add(Appearance.Button(name, () =>
+        {
+            result = action;
+            window.DialogResult = true;
+        }));
+    }
     internal static bool ConfirmRemoval(Window owner, string title, string text) => Confirm(owner, title, text, "确认删除");
 
     internal static bool Confirm(Window owner, string title, string text, string confirmLabel)
