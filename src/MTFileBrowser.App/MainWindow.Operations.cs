@@ -326,16 +326,17 @@ internal sealed partial class MainWindow
 
         var origin = Current;
         var completedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool transferIncomplete = false;
         destination = Locations.Normalize(destination);
         try
         {
-            var undo = await FileOperations.Execute(new WindowInteropHelper(this).Handle, move ? "move" : "copy", paths, destination, completedPaths: completedPaths);
+            var undo = await FileOperations.Execute(new WindowInteropHelper(this).Handle, move ? "move" : "copy", paths, destination, completedPaths: completedPaths, report: FileOperationStatus(origin, move ? "移动" : "复制"), transferIncomplete: value => transferIncomplete = value);
             if (undo.Count > 0)
             {
-                FileOperations.Undo.Push(undo);
+                FileOperations.Undo.Add(undo);
             }
 
-            if (move && clipboardSequence == Native.GetClipboardSequenceNumber())
+            if (move && !transferIncomplete && clipboardSequence == Native.GetClipboardSequenceNumber())
             {
                 Clipboard.Clear();
             }
@@ -346,7 +347,9 @@ internal sealed partial class MainWindow
                 {
                     Refresh();
                 }
-                SetStatus("文件操作结束；Ctrl+Z 撤销未覆盖的项目，覆盖或目录合并不进入应用撤销记录");
+                SetStatus(transferIncomplete
+                    ? "部分项目未完成，请核对源目录和目标目录"
+                    : "文件操作结束；Ctrl+Z 撤销未覆盖的项目，覆盖或目录合并不进入应用撤销记录");
             }
         }
         catch (OperationCanceledException)
@@ -403,10 +406,10 @@ internal sealed partial class MainWindow
 
         try
         {
-            var undo = await FileOperations.Execute(new WindowInteropHelper(this).Handle, "rename", [entry.Location], newName: name);
+            var undo = await FileOperations.Execute(new WindowInteropHelper(this).Handle, "rename", [entry.Location], newName: name, report: FileOperationStatus(tab, "重命名"));
             if (undo.Count > 0)
             {
-                FileOperations.Undo.Push(undo);
+                FileOperations.Undo.Add(undo);
             }
 
             if (ReferenceEquals(navigation, tab.Loading))
@@ -424,8 +427,19 @@ internal sealed partial class MainWindow
         }
     }
 
-    private bool deleting;
-    private BrowserTab? deletingTab;
+    private readonly Dictionary<string, int> deletingLocations = new(StringComparer.OrdinalIgnoreCase);
+
+    private Action<bool> FileOperationStatus(BrowserTab? tab, string activity)
+    {
+        string? location = tab?.Location;
+        return running => _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (Current == tab && Current?.Location == location)
+            {
+                SetStatus(running ? "正在" + activity : activity + "等待执行");
+            }
+        });
+    }
 
     private async void DeleteRecycled(BrowserTab tab, FileEntry[] entries)
     {
@@ -434,24 +448,6 @@ internal sealed partial class MainWindow
             return;
         }
 
-        if (deleting)
-        {
-            SetStatus("正在处理上一批删除");
-            return;
-        }
-        deleting = true;
-        try
-        {
-            await DeleteRecycledCore(tab, entries);
-        }
-        finally
-        {
-            deleting = false;
-        }
-    }
-
-    private async Task DeleteRecycledCore(BrowserTab tab, FileEntry[] entries)
-    {
         string message = $"确定永久删除选中的 {entries.Length} 个项目吗？删除后无法从回收站还原。";
         if (!Dialogs.Confirm(this, "永久删除", message, "永久删除"))
         {
@@ -460,7 +456,7 @@ internal sealed partial class MainWindow
 
         try
         {
-            await FileOperations.Execute(new WindowInteropHelper(this).Handle, "purge", entries.Select(entry => entry.RecycleIdentity!).ToArray());
+            await FileOperations.Execute(new WindowInteropHelper(this).Handle, "purge", entries.Select(entry => entry.RecycleIdentity!).ToArray(), report: FileOperationStatus(tab, "永久删除"));
         }
         catch (OperationCanceledException)
         {
@@ -481,11 +477,6 @@ internal sealed partial class MainWindow
 
     private async void Delete()
     {
-        if (deleting)
-        {
-            SetStatus("正在处理上一批删除");
-            return;
-        }
         if (Current is not { } tab || tab.Selected is not { Length: > 0 } entries)
         {
             return;
@@ -504,56 +495,49 @@ internal sealed partial class MainWindow
         var paths = entries.Select(entry => entry.Location).ToArray();
         var batch = new DeleteBatch(paths);
         var navigation = tab.Loading;
-        deleting = true;
-        deletingTab = tab;
-        SetStatus($"正在处理 {paths.Length:N0} 个项目…");
+        string location = tab.Location;
+        deletingLocations[location] = deletingLocations.GetValueOrDefault(location) + 1;
+        string summary;
         try
         {
             try
             {
-                await FileOperations.Execute(new WindowInteropHelper(this).Handle, "delete", paths, deletion: batch);
+                await FileOperations.Execute(new WindowInteropHelper(this).Handle, "delete", paths, deletion: batch, report: FileOperationStatus(tab, $"删除 {paths.Length:N0} 个项目"));
             }
             catch (Exception ex)
             {
                 batch.Finish(ex.HResult, true);
-                App.Store.Log(ex, "批量删除 " + tab.Location);
+                App.Store.Log(ex, "批量删除 " + location);
             }
             if (batch.Undo.Count > 0)
             {
-                FileOperations.Undo.Push(batch.Undo);
+                FileOperations.Undo.Add(batch.Undo);
             }
-            string summary = batch.Summary();
+            summary = batch.Summary();
             string details = string.Join(Environment.NewLine, batch.Problems());
             if (details.Length > 0)
             {
                 await Task.Run(() => App.Store.Log(new IOException(details), summary));
                 summary += " · 详情见 errors.log";
             }
-            deletingTab = null;
-            if (ReferenceEquals(navigation, tab.Loading))
-            {
-                tab.DeleteSummary = summary;
-                if (Current == tab)
-                {
-                    if (tab.IsSearch)
-                    {
-                        await Search();
-                    }
-                    else
-                    {
-                        await RefreshDirectory(tab, false);
-                    }
-                    if (Current == tab)
-                    {
-                        SetStatus(summary);
-                    }
-                }
-            }
         }
         finally
         {
-            deletingTab = null;
-            deleting = false;
+            if (--deletingLocations[location] == 0)
+            {
+                deletingLocations.Remove(location);
+            }
+        }
+
+        if (Current == tab && ReferenceEquals(navigation, tab.Loading))
+        {
+            tab.DeleteSummary = summary;
+            Refresh();
+            SetStatus(summary);
+        }
+        else if (Current is { } visible && Locations.Same(visible.Location, location) && !visible.IsSearch)
+        {
+            Refresh();
         }
     }
 
@@ -578,10 +562,10 @@ internal sealed partial class MainWindow
 
         try
         {
-            var undo = await FileOperations.Execute(new WindowInteropHelper(this).Handle, entry.IsFolder ? "folder" : "file", [], destination, entry.Name);
+            var undo = await FileOperations.Execute(new WindowInteropHelper(this).Handle, entry.IsFolder ? "folder" : "file", [], destination, entry.Name, report: FileOperationStatus(tab, "新建"));
             if (undo.Count > 0)
             {
-                FileOperations.Undo.Push(undo);
+                FileOperations.Undo.Add(undo);
             }
 
             if (ReferenceEquals(navigation, tab.Loading))
@@ -593,6 +577,13 @@ internal sealed partial class MainWindow
                 }
             }
         }
+        catch (OperationCanceledException)
+        {
+            if (Current == tab)
+            {
+                SetStatus("已取消新建");
+            }
+        }
         catch (Exception ex)
         {
             Dialogs.Error(this, ex);
@@ -601,12 +592,22 @@ internal sealed partial class MainWindow
 
     private async void Undo()
     {
-        if (!FileOperations.Undo.TryPeek(out var operations))
+        if (FileOperations.UndoRunning)
+        {
+            SetStatus("正在撤销上一笔操作");
+            return;
+        }
+
+        int index = FileOperations.Undo.Count - 1;
+        if (index < 0)
         {
             SetStatus("当前没有可以撤销的操作；已删除项目也可从回收站还原");
             return;
         }
 
+        var operations = FileOperations.Undo[index];
+        FileOperations.Undo.RemoveAt(index);
+        FileOperations.UndoRunning = true;
         try
         {
             foreach (var record in operations.AsEnumerable().Reverse().ToArray())
@@ -629,13 +630,20 @@ internal sealed partial class MainWindow
                 operations.Remove(record);
             }
 
-            FileOperations.Undo.Pop();
             Refresh();
             SetStatus("撤销完成");
         }
         catch (Exception ex)
         {
             Dialogs.Error(this, ex);
+        }
+        finally
+        {
+            if (operations.Count > 0)
+            {
+                FileOperations.Undo.Insert(index, operations);
+            }
+            FileOperations.UndoRunning = false;
         }
     }
 

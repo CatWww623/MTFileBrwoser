@@ -82,6 +82,13 @@ internal static class SmokeTest
                 return;
             }
 
+            if (Environment.GetCommandLineArgs().Contains("--verify-operation-queues-only"))
+            {
+                await OperationQueueVerification.Run(window, fixture, results);
+                FinishSuccess();
+                return;
+            }
+
             if (Environment.GetCommandLineArgs().Contains("--verify-latest-feedback-only"))
             {
                 await LatestFeedbackVerification.Run(window, fixture, results);

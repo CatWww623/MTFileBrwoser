@@ -5,7 +5,8 @@ namespace MTFileBrowser.App;
 internal sealed record UndoEntry(string Operation, string Source, string Destination, DateTime Time);
 internal static class FileOperations
 {
-    internal static readonly Stack<List<UndoEntry>> Undo = new();
+    internal static readonly List<List<UndoEntry>> Undo = [];
+    internal static bool UndoRunning;
     [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     internal interface IShellItem
     {
@@ -139,8 +140,16 @@ internal static class FileOperations
         }
 
         public int PostRenameItem(uint f, IShellItem i, string n, int r, IShellItem? c) => Record("move", i, c, r);
-        public int PostMoveItem(uint f, IShellItem i, IShellItem d, string n, int r, IShellItem? c) => Record("move", i, c, r);
-        public int PostCopyItem(uint f, IShellItem i, IShellItem d, string n, int r, IShellItem? c) => Record("copy", i, c, r);
+        internal bool TransferIncomplete { get; private set; }
+
+        private int RecordTransfer(string operation, IShellItem source, IShellItem? created, int result)
+        {
+            TransferIncomplete |= result < 0 || result == 0x00270005 || created == null;
+            return Record(operation, source, created, result);
+        }
+
+        public int PostMoveItem(uint f, IShellItem i, IShellItem d, string n, int r, IShellItem? c) => RecordTransfer("move", i, c, r);
+        public int PostCopyItem(uint f, IShellItem i, IShellItem d, string n, int r, IShellItem? c) => RecordTransfer("copy", i, c, r);
         public int PostDeleteItem(uint f, IShellItem i, int r, IShellItem? c)
         {
             if (r < 0)
@@ -161,7 +170,13 @@ internal static class FileOperations
             }
             return Record("delete", i, c, r);
         }
-        public int PostNewItem(uint f, IShellItem d, string n, string? t, uint a, int r, IShellItem? c) => Record("copy", d, c, r);
+        internal int? NewItemResult { get; private set; }
+
+        public int PostNewItem(uint f, IShellItem d, string n, string? t, uint a, int r, IShellItem? c)
+        {
+            NewItemResult = r;
+            return Record("copy", d, c, r);
+        }
     }
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
@@ -204,7 +219,7 @@ internal static class FileOperations
         }
     }
 
-    internal static Task<List<UndoEntry>> Execute(IntPtr hwnd, string operation, string[] paths, string? destination = null, string? newName = null, HashSet<string>? completedPaths = null, DeleteBatch? deletion = null)
+    internal static Task<List<UndoEntry>> Execute(IntPtr hwnd, string operation, string[] paths, string? destination = null, string? newName = null, HashSet<string>? completedPaths = null, DeleteBatch? deletion = null, Action<bool>? report = null, Action<bool>? transferIncomplete = null)
     {
         if (operation == "move" && destination != null && newName == null)
         {
@@ -216,7 +231,14 @@ internal static class FileOperations
             return Task.FromResult<List<UndoEntry>>([]);
         }
 
-        return ShellAccess.Run(() =>
+        var queue = operation switch
+        {
+            "delete" or "purge" => ShellQueue.Delete,
+            "move" or "copy" => ShellQueue.Transfer,
+            _ => ShellQueue.Change
+        };
+        var claims = Claims(operation, paths, destination, newName);
+        return ShellAccess.Queues.Submit(queue, () =>
         {
             var objects = new List<object>();
             IFileOperation? op = null;
@@ -293,11 +315,23 @@ internal static class FileOperations
                     deletion.Finish(result, aborted);
                     return sink.Records;
                 }
+                transferIncomplete?.Invoke(aborted || result < 0 || sink.TransferIncomplete);
                 CheckResult(result, aborted, Math.Max(sink.Records.Count, completedPaths?.Count ?? 0));
                 if (operation == "purge")
                 {
                     Marshal.ThrowExceptionForHR(sink.DeleteError);
                 }
+                if (operation is "folder" or "file" && sink.Records.Count == 0)
+                {
+                    Marshal.ThrowExceptionForHR(sink.NewItemResult ?? 0);
+                    if (sink.NewItemResult == 0x00270005)
+                    {
+                        throw new OperationCanceledException("已跳过新建");
+                    }
+
+                    throw new IOException("Windows 未确认创建 " + Path.Combine(destination!, newName!));
+                }
+
                 return sink.Records;
             }
             finally
@@ -309,7 +343,38 @@ internal static class FileOperations
 
                 ShellAccess.Release(op);
             }
-        });
+        }, claims, report);
+    }
+
+    internal static FileOperationPaths Claims(string operation, string[] paths, string? destination, string? name)
+    {
+        if (operation == "purge")
+        {
+            return new([], paths.Select(path => "回收站\\" + path));
+        }
+
+        static string Key(string path) => Locations.Normalize(path).TrimEnd('\\');
+        string[] sources = paths.Select(Key).ToArray();
+        if (operation is "copy" or "move")
+        {
+            // 同目录复制需要为自动编号保留目录；其它传输只占用实际写入的目标。
+            string[] targets = operation == "copy" && paths.Any(path => IsInDestination(path, destination!))
+                ? [Key(destination!)]
+                : paths.Select(path => Key(Path.Combine(destination!, name ?? Path.GetFileName(path.TrimEnd('\\', '/'))))).ToArray();
+            return operation == "copy" ? new(sources, targets) : new([], sources.Concat(targets));
+        }
+
+        if (operation is "file" or "folder")
+        {
+            return new([], [Key(Path.Combine(destination!, name!))]);
+        }
+
+        if (operation == "rename")
+        {
+            return new([], sources.Concat(paths.Select(path => Key(Path.Combine(Path.GetDirectoryName(path)!, name!)))));
+        }
+
+        return new([], sources);
     }
 
     private static bool IsInDestination(string source, string destination) => Path.GetDirectoryName(source.TrimEnd('\\', '/')) is { } parent && Locations.Same(parent, destination);

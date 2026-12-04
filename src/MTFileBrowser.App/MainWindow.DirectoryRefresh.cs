@@ -166,7 +166,7 @@ internal sealed partial class MainWindow
                 Dispatcher.BeginInvoke(() =>
                 {
                     Volatile.Write(ref notificationQueued, 0);
-                    if (ReferenceEquals(watcher, source) && deletingTab != tab)
+                    if (ReferenceEquals(watcher, source) && !deletingLocations.ContainsKey(tab.Location))
                     {
                         ScheduleDirectoryRefresh(tab, 150);
                     }
@@ -232,7 +232,7 @@ internal sealed partial class MainWindow
 
     private async Task RefreshDirectory(BrowserTab tab, bool quiet)
     {
-        if (tab != Current || tab.IsSearch || deletingTab == tab)
+        if (tab != Current || tab.IsSearch || quiet && deletingLocations.ContainsKey(tab.Location))
         {
             return;
         }
@@ -299,7 +299,7 @@ internal sealed partial class MainWindow
             }
         }
 
-        bool StillCurrent() => deletingTab != tab && !token.IsCancellationRequested && tab == Current && !tab.IsSearch && !tab.Navigating && ReferenceEquals(navigation, tab.Loading) && Locations.Same(location, tab.Location);
+        bool StillCurrent() => (!quiet || !deletingLocations.ContainsKey(location)) && !token.IsCancellationRequested && tab == Current && !tab.IsSearch && !tab.Navigating && ReferenceEquals(navigation, tab.Loading) && Locations.Same(location, tab.Location);
     }
 
     private void RunDeferredDirectoryRefresh(BrowserTab tab)

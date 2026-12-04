@@ -1,51 +1,13 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace MTFileBrowser.App;
 internal static class ShellAccess
 {
-    private static readonly BlockingCollection<Action> queue = StartQueue("系统位置访问线程");
-    private static readonly Lazy<BlockingCollection<Action>> explorerQueue = new(() => StartQueue("资源管理器交接线程"));
+    internal static readonly ShellWorkQueues Queues = new();
 
-    private static BlockingCollection<Action> StartQueue(string name)
-    {
-        var work = new BlockingCollection<Action>();
-        var thread = new Thread(() =>
-        {
-            foreach (var action in work.GetConsumingEnumerable())
-            {
-                action();
-            }
-        })
-        {
-            IsBackground = true,
-            Name = name
-        };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        return work;
-    }
-
-    internal static Task<T> Run<T>(Func<T> action) => Run(action, queue);
-    internal static Task<T> RunExplorer<T>(Func<T> action) => Run(action, explorerQueue.Value);
-
-    private static Task<T> Run<T>(Func<T> action, BlockingCollection<Action> work)
-    {
-        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        work.Add(() =>
-        {
-            try
-            {
-                completion.SetResult(action());
-            }
-            catch (Exception ex)
-            {
-                completion.SetException(ex);
-            }
-        });
-        return completion.Task;
-    }
+    internal static Task<T> Run<T>(Func<T> action, CancellationToken cancellation = default) => Queues.Submit(ShellQueue.Location, action, cancellation: cancellation);
+    internal static Task<T> RunExplorer<T>(Func<T> action) => Queues.Submit(ShellQueue.Explorer, action);
 
     internal static async Task<List<FileEntry>> Read(string location, bool hidden, CancellationToken token, IntPtr owner = default)
     {
@@ -206,7 +168,7 @@ internal static class ShellAccess
             }
 
             return result;
-        });
+        }, token);
     }
 
     private static string? ResolveNetworkFolderTarget(string path)

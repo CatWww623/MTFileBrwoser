@@ -9,7 +9,7 @@
     <AssemblyName>MTFileBrowser</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\App.ico</ApplicationIcon>
-    <Version>0.2.51</Version>
+    <Version>0.2.52</Version>
     <StartupObject>MTFileBrowser.App.Program</StartupObject>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../MTFileBrowser.Core/MTFileBrowser.Core.csproj" /></ItemGroup>
