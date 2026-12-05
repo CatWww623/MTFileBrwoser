@@ -81,7 +81,7 @@ internal static class FileOperations
     }
 
     [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
-    private sealed class Sink(HashSet<string>? completedPaths, DeleteBatch? deletion) : IProgressSink
+    private sealed class Sink(HashSet<string>? completedPaths, DeleteBatch? deletion, bool allowDeleteUndo) : IProgressSink
     {
         internal readonly List<UndoEntry> Records = deletion?.Undo ?? [];
         private readonly HashSet<string> preexisting = new(StringComparer.OrdinalIgnoreCase);
@@ -168,7 +168,7 @@ internal static class FileOperations
                     // 未收到可识别的回调时保留“未确认”，不推断成功。
                 }
             }
-            return Record("delete", i, c, r);
+            return allowDeleteUndo ? Record("delete", i, c, r) : 0;
         }
         internal int? NewItemResult { get; private set; }
 
@@ -226,14 +226,14 @@ internal static class FileOperations
             paths = MoveSources(paths, destination);
         }
 
-        if (paths.Length == 0 && operation is "move" or "copy" or "delete" or "rename")
+        if (paths.Length == 0 && operation is "move" or "copy" or "delete" or "delete-permanent" or "purge" or "rename")
         {
             return Task.FromResult<List<UndoEntry>>([]);
         }
 
         var queue = operation switch
         {
-            "delete" or "purge" => ShellQueue.Delete,
+            "delete" or "delete-permanent" or "purge" => ShellQueue.Delete,
             "move" or "copy" => ShellQueue.Transfer,
             _ => ShellQueue.Change
         };
@@ -254,13 +254,18 @@ internal static class FileOperations
             fast?.Token.ThrowIfCancellationRequested();
             var objects = new List<object>();
             IFileOperation? op = null;
-            var sink = new Sink(completedPaths, deletion);
+            var sink = new Sink(completedPaths, deletion, operation is not ("delete-permanent" or "purge"));
             try
             {
                 op = (IFileOperation)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("3ad05575-8857-4850-9277-11b85bdb8e09"))!)!;
                 op.SetOwnerWindow(hwnd);
-                // 永久删除只接收回收站枚举标识，界面已明确确认，无需再次确认或加入撤销记录。
-                uint flags = operation == "purge" ? 0x10u : 0x40 | 0x4000 | 0x20000000 | 0x80000;
+                // 界面已确认彻底删除。跳过回收站、撤销和未选中的关联项目。
+                uint flags = operation switch
+                {
+                    "delete-permanent" => 0x10u | 0x2000,
+                    "purge" => 0x10u,
+                    _ => 0x40 | 0x4000 | 0x20000000 | 0x80000
+                };
                 // 批量删除由 MTF 汇总逐项错误，保留系统的确认和取消。
                 op.SetOperationFlags(deletion == null ? flags : flags | 0x400u);
                 op.Advise(sink, out uint cookie);
@@ -306,6 +311,7 @@ internal static class FileOperations
                             break;
                         case "purge":
                         case "delete":
+                        case "delete-permanent":
                             op.DeleteItem(source, null);
                             break;
                         case "rename":

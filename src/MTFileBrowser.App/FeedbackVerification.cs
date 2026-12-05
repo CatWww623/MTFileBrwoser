@@ -261,6 +261,71 @@ internal static class FeedbackVerification
         check(!app.Store.Load().Favorites.Any(favorite => favorite.Group == newName) && TopOrder().SequenceEqual(beforeDeleteOrder.Where(group => group != newName)) && TopOrder().SequenceEqual(SideOrder()) && File.Exists(document) && Directory.Exists(folder), "确认只删除所选分组的收藏快捷方式，保留其他分组和真实文件");
     }
 
+    internal static async Task VerifyPermanentDelete(MainWindow window, string fixture, List<string> results)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        string file = Path.Combine(fixture, $"delete-file-{id}.txt");
+        string folder = Directory.CreateDirectory(Path.Combine(fixture, $"delete-folder-{id}")).FullName;
+        string untouched = Path.Combine(fixture, "untouched.txt");
+        File.WriteAllText(file, "fixture");
+        File.WriteAllText(Path.Combine(folder, "nested.txt"), "fixture");
+        File.WriteAllText(untouched, "fixture");
+        var tab = window.Current!;
+        await window.Navigate(tab, fixture);
+        tab.List.SelectedItem = tab.Entries.Single(entry => entry.Location == file);
+        var items = window.FileMenu(tab).Items.OfType<MenuItem>().ToArray();
+        int recycle = Array.FindIndex(items, item => Equals(item.Header, "删除到回收站"));
+        if (recycle < 0 || recycle + 1 >= items.Length || !Equals(items[recycle + 1].Header, "彻底删除")
+            || items[recycle + 1].InputGestureText != "Shift+Delete")
+        {
+            throw new InvalidOperationException("彻底删除入口或快捷键提示位置错误");
+        }
+        results.Add("右键彻底删除紧接删除到回收站，并显示 Shift+Delete");
+        var permanent = items[recycle + 1];
+        var undoCount = FileOperations.Undo.Count;
+        Task ClickMenu()
+        {
+            permanent.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            return Task.CompletedTask;
+        }
+
+        async Task Confirm(Func<Task> invoke, bool accept)
+        {
+            var answer = window.Dispatcher.InvokeAsync(() =>
+            {
+                var dialog = window.OwnedWindows.Cast<Window>().SingleOrDefault(candidate => candidate.Title == "彻底删除");
+                if (dialog == null) return false;
+                var cancel = Visuals<Button>(dialog).Single(button => Equals(button.Content, "取消"));
+                var confirm = Visuals<Button>(dialog).Single(button => Equals(button.Content, "彻底删除"));
+                (accept ? confirm : cancel).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                return cancel.IsDefault;
+            }, DispatcherPriority.Background);
+            await invoke();
+            if (!await answer) throw new InvalidOperationException("未显示彻底删除确认框，或取消未设为默认按钮");
+        }
+
+        await Confirm(ClickMenu, false);
+        if (!File.Exists(file)) throw new InvalidOperationException("取消后文件丢失");
+        results.Add("确认框默认取消，取消后原文件仍在");
+        await Confirm(ClickMenu, true);
+        await WaitFor(() => !File.Exists(file) && tab.Entries.All(entry => entry.Location != file), "等待右键彻底删除文件后刷新");
+        results.Add("右键确认后删除所选文件并刷新列表");
+
+        tab.List.SelectedItem = tab.Entries.Single(entry => entry.Location == folder);
+        await Confirm(() => window.DeleteSelected(ModifierKeys.Shift), true);
+        await WaitFor(() => !Directory.Exists(folder) && tab.Entries.All(entry => entry.Location != folder), "等待 Shift+Delete 彻底删除文件夹");
+        results.Add("Shift+Delete 走同一确认流程并删除包含文件的目录");
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var recycled = await ShellAccess.Read(Locations.RecycleBin, true, timeout.Token);
+        if (recycled.Any(entry => entry.Name.Contains(id, StringComparison.OrdinalIgnoreCase))
+            || FileOperations.Undo.Count != undoCount || !File.Exists(untouched))
+        {
+            throw new InvalidOperationException("彻底删除影响了回收站、撤销记录或未选中的文件");
+        }
+        results.Add("彻底删除的项目未进入回收站或撤销记录，未选文件保留");
+    }
+
     internal static async Task VerifySearchSizes(BrowserApplication app, MainWindow window, string fixture, List<string> results)
     {
         string scope = Path.Combine(fixture, "search-sizes");

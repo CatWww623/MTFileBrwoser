@@ -415,17 +415,11 @@ internal sealed partial class MainWindow : Window
     internal void SetStatus(string message) => status.Text = message;
     internal MainWindow OpenLocation(string location, bool pinned = false, bool newTab = false, bool presentExisting = true, bool quiet = false, string? tabId = null)
     {
-        if (ShellRouting.IsNativeNetworkLocation(location))
-        {
-            _ = App.OpenNativeNetwork(location, this);
-            return this;
-        }
-
         try
         {
             if (ShellRouting.UseNative(location))
             {
-                ShellRouting.OpenNative(location);
+                _ = App.OpenNativeLocation(location, this);
                 return this;
             }
 
@@ -990,17 +984,11 @@ internal sealed partial class MainWindow : Window
 
     internal async Task<bool> Navigate(BrowserTab tab, string location, bool record = true, bool quiet = false, string? returnFrom = null)
     {
-        if (ShellRouting.IsNativeNetworkLocation(location))
-        {
-            await App.OpenNativeNetwork(location, this);
-            return false;
-        }
-
         try
         {
             if (ShellRouting.UseNative(location))
             {
-                ShellRouting.OpenNative(location);
+                await App.OpenNativeLocation(location, this);
                 return false;
             }
         }
@@ -1445,6 +1433,10 @@ internal sealed partial class MainWindow : Window
                 _ = Navigate(Current, "zip:" + entry.Location + "|");
             }
         }
+        else if (ShellRouting.UseNative(entry.Location))
+        {
+            _ = App.OpenNativeLocation(entry.Location, this);
+        }
         else
         {
             try
@@ -1645,7 +1637,7 @@ internal sealed partial class MainWindow : Window
         }
         else if (key == Key.Delete)
         {
-            Delete();
+            _ = DeleteSelected(Keyboard.Modifiers, e.IsRepeat);
         }
         else if (key == Key.Space)
         {

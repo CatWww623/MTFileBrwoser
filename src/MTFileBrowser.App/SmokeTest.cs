@@ -75,6 +75,13 @@ internal static class SmokeTest
 
             string fixture = Path.Combine(app.Store.Root, "fixtures");
             Directory.CreateDirectory(fixture);
+            if (Environment.GetCommandLineArgs().Contains("--verify-permanent-delete-only"))
+            {
+                await FeedbackVerification.VerifyPermanentDelete(window, fixture, results);
+                FinishSuccess();
+                return;
+            }
+
             if (Environment.GetCommandLineArgs().Contains("--verify-search-sizes-only"))
             {
                 await FeedbackVerification.VerifySearchSizes(app, window, fixture, results);

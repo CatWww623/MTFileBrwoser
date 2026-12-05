@@ -48,7 +48,7 @@ internal static class Program
         }
 
         string? target = RequestLocation(args);
-        if (args.Contains("--shell-open") && target != null && ShellRouting.UseNative(target) && !ShellRouting.IsNativeNetworkLocation(target))
+        if (args.Contains("--shell-open") && target != null && ShellRouting.UseNative(target))
         {
             try
             {
@@ -491,23 +491,9 @@ internal sealed class BrowserApplication : Application
     internal void HandleRequest(string[] args)
     {
         string? location = Program.RequestLocation(args);
-        if (location != null && ShellRouting.IsNativeNetworkLocation(location))
-        {
-            _ = OpenNativeNetwork(location, PreferredBrowser());
-            return;
-        }
-
         if (location != null && ShellRouting.UseNative(location))
         {
-            try
-            {
-                ShellRouting.OpenNative(location);
-            }
-            catch (Exception ex)
-            {
-                Store.Log(ex, "交给 Windows 打开 " + location);
-            }
-
+            _ = OpenNativeLocation(location, PreferredBrowser());
             return;
         }
 
@@ -530,17 +516,23 @@ internal sealed class BrowserApplication : Application
         PresentBrowser(window, focusTarget: location != null ? window.Current : null);
     }
 
-    internal Func<string, Task> NativeNetworkOpener { get; set; } = target => Task.Run(() => ShellRouting.OpenNative(target));
+    internal Func<string, Task> NativeNetworkOpener { get; set; } = DispatchNativeLocation;
 
-    internal async Task OpenNativeNetwork(string target, MainWindow owner)
+    private static Task DispatchNativeLocation(string target) => ShellAccess.Run(() =>
+    {
+        ShellRouting.OpenNative(target);
+        return true;
+    });
+
+    internal async Task OpenNativeLocation(string target, MainWindow owner)
     {
         try
         {
-            await NativeNetworkOpener(target);
+            await (ShellRouting.IsNativeNetworkLocation(target) ? NativeNetworkOpener(target) : DispatchNativeLocation(target));
         }
         catch (Exception ex)
         {
-            Store.Log(ex, "以 Windows 资源管理器打开网络位置 " + target);
+            Store.Log(ex, "交给 Windows 打开 " + target);
             owner.SetStatus("无法交给 Windows 打开：" + target + " · " + ex.Message);
         }
     }

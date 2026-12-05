@@ -587,7 +587,7 @@ internal sealed class TakeoverService : IDisposable
                 {
                     bool onScreen = MonitorFromWindow(window, 0) != IntPtr.Zero;
                     shownTrace = onScreen ? "新原生窗口在屏幕内显示" : "新原生窗口在屏幕外显示";
-                    if (onScreen && observed.OriginalBounds.HasValue && !observed.Parking && IsWindowVisible(window) && !IsIconic(window) && !ShellRouting.NativeNetworkLaunchPending && CanContinue(observed))
+                    if (onScreen && observed.OriginalBounds.HasValue && !observed.Parking && IsWindowVisible(window) && !IsIconic(window) && !NativeExplorer.BootstrapPending && CanContinue(observed))
                     {
                         observed.Parking = true;
                         candidateToPark = observed;
@@ -638,7 +638,7 @@ internal sealed class TakeoverService : IDisposable
     private ExplorerCandidate? CaptureExplorerWindow(IntPtr window, uint eventType, uint eventTime)
     {
         uint thread = GetWindowThreadProcessId(window, out uint processId);
-        if (thread == 0 || newExplorerWindows.Count >= 8)
+        if (thread == 0 || newExplorerWindows.Count >= 8 || NativeExplorer.IsOwnedWindow(window))
         {
             return null;
         }
@@ -662,7 +662,7 @@ internal sealed class TakeoverService : IDisposable
         var foreground = Native.GetForegroundWindow();
         WindowBounds? original = null;
         bool needsHide = false;
-        if (!ShellRouting.NativeNetworkLaunchPending && !IsZoomed(window) && !IsIconic(window) && GetWindowRect(window, out var bounds) && MonitorFromWindow(window, 0) != IntPtr.Zero)
+        if (!NativeExplorer.BootstrapPending && !IsZoomed(window) && !IsIconic(window) && GetWindowRect(window, out var bounds) && MonitorFromWindow(window, 0) != IntPtr.Zero)
         {
             needsHide = IsWindowVisible(window);
             if (needsHide)
@@ -966,7 +966,7 @@ internal sealed class TakeoverService : IDisposable
         void LogOutcome(string message) => app.LogHandoff([$"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz} 来源=0x{source.Window.ToInt64():X} {message}"]);
     }
 
-    private bool CanContinue(ExplorerCandidate candidate) => !candidate.Ended && !disposed && !app.Stopping && app.Settings.TakeoverEnabled && Environment.TickCount64 - candidate.OpenedAt < 4500 && OwnsWindow(candidate);
+    private bool CanContinue(ExplorerCandidate candidate) => !candidate.Ended && !disposed && !app.Stopping && app.Settings.TakeoverEnabled && Environment.TickCount64 - candidate.OpenedAt < 4500 && OwnsWindow(candidate) && !NativeExplorer.IsOwnedWindow(candidate.Window);
 
     private static bool MayPresent(ExplorerCandidate candidate, IntPtr foreground) => foreground == candidate.Window || foreground == candidate.Foreground || foreground == candidate.ForegroundAfterHide || foreground == IntPtr.Zero && candidate.WasForeground;
 
@@ -1129,7 +1129,7 @@ internal sealed class TakeoverService : IDisposable
                 return null;
             }
 
-            if (ShellRouting.UseNative(path, folderView: true))
+            if (NativeExplorer.IsBootstrapLocation(path) || ShellRouting.UseNative(path, folderView: true))
             {
                 return new ExplorerSelection(path, [], true);
             }

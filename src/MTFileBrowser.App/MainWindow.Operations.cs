@@ -64,6 +64,10 @@ internal sealed partial class MainWindow
         else
         {
             AddMenu(menu, "删除到回收站", Delete, "Delete");
+            if (selectedEntries.All(CanDeletePermanently))
+            {
+                AddMenu(menu, "彻底删除", () => _ = DeleteSelection(tab, selectedEntries, permanently: true), "Shift+Delete");
+            }
         }
         AddMenu(menu, "添加收藏", AddFavorite, "Ctrl+D");
         AddMenu(menu, "弹窗预览", PreviewPopup, "Space");
@@ -478,9 +482,25 @@ internal sealed partial class MainWindow
         }
     }
 
-    private async void Delete()
+    private static bool CanDeletePermanently(FileEntry entry) => !entry.IsVirtual && Path.IsPathFullyQualified(entry.Location)
+        && !string.Equals(entry.Location.TrimEnd('\\', '/'), Path.GetPathRoot(entry.Location)?.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+
+    private void Delete() => _ = DeleteSelected(ModifierKeys.None);
+
+    internal Task DeleteSelected(ModifierKeys modifiers, bool isRepeat = false)
     {
-        if (Current is not { } tab || tab.Selected is not { Length: > 0 } entries)
+        bool permanently = modifiers == ModifierKeys.Shift;
+        if (Current is not { } tab || modifiers.HasFlag(ModifierKeys.Shift) && (!permanently || isRepeat))
+        {
+            return Task.CompletedTask;
+        }
+
+        return DeleteSelection(tab, tab.Selected, permanently);
+    }
+
+    private async Task DeleteSelection(BrowserTab tab, FileEntry[] entries, bool permanently = false)
+    {
+        if (entries.Length == 0)
         {
             return;
         }
@@ -496,6 +516,22 @@ internal sealed partial class MainWindow
         }
 
         var paths = entries.Select(entry => entry.Location).ToArray();
+        string action = permanently ? "彻底删除" : "删除";
+        if (permanently)
+        {
+            if (!entries.All(CanDeletePermanently))
+            {
+                SetStatus("请选择要彻底删除的普通文件或文件夹");
+                return;
+            }
+
+            string selection = paths.Length == 1 ? $"以下项目吗？\n{paths[0]}" : $"选中的 {paths.Length:N0} 个项目吗？";
+            if (!Dialogs.Confirm(this, action, $"确定彻底删除{selection}\n删除后无法从回收站还原。", action))
+            {
+                return;
+            }
+        }
+
         var batch = new DeleteBatch(paths);
         var navigation = tab.Loading;
         string location = tab.Location;
@@ -505,12 +541,13 @@ internal sealed partial class MainWindow
         {
             try
             {
-                await FileOperations.Execute(new WindowInteropHelper(this).Handle, "delete", paths, deletion: batch, report: FileOperationStatus(tab, $"删除 {paths.Length:N0} 个项目"));
+                await FileOperations.Execute(new WindowInteropHelper(this).Handle, permanently ? "delete-permanent" : "delete", paths,
+                    deletion: batch, report: FileOperationStatus(tab, $"{action} {paths.Length:N0} 个项目"));
             }
             catch (Exception ex)
             {
                 batch.Finish(ex.HResult, true);
-                App.Store.Log(ex, "批量删除 " + location);
+                App.Store.Log(ex, action + " " + location);
             }
             if (batch.Undo.Count > 0)
             {
