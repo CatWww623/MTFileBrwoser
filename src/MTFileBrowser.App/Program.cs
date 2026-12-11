@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Windows.Threading;
@@ -78,15 +79,21 @@ internal static class Program
         }
 
         var store = new SettingsStore(root, MachineDeployment.Same(root, MachineRegistration.Data));
-        string identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.ToUpperInvariant() + System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value + ":" + Process.GetCurrentProcess().SessionId)))[..24];
+        using var account = WindowsIdentity.GetCurrent();
+        var user = account.User!;
+        int session = Process.GetCurrentProcess().SessionId;
+        string identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.ToUpperInvariant() + user.Value + ":" + session)))[..24];
         string pipeName = "MTFileBrowser-" + identity;
+        string locationPipe = pipeName + ".locate";
         using var mutex = new Mutex(true, "Local\\" + pipeName, out bool first);
         if (!first)
         {
+            bool connected = false;
             try
             {
                 using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.Out, PipeOptions.CurrentUserOnly);
                 pipe.Connect(4000);
+                connected = true;
                 if (Native.GetNamedPipeServerProcessId(pipe.SafePipeHandle, out uint receiver))
                 {
                     Native.AllowSetForegroundWindow(receiver);
@@ -95,6 +102,21 @@ internal static class Program
                 using var writer = new StreamWriter(pipe);
                 writer.WriteLine(JsonSerializer.Serialize(args));
                 return 0;
+            }
+            catch (UnauthorizedAccessException ex) when (!connected)
+            {
+                try
+                {
+                    if (LocationHandoff.Forward(locationPipe, target, args, user, session)) return 0;
+                }
+                catch (Exception handoffError)
+                {
+                    store.Log(handoffError, "转交跨权限定位请求");
+                    return 2;
+                }
+
+                store.Log(ex, "跨权限定位请求未接收");
+                return 2;
             }
             catch (Exception ex)
             {
@@ -150,6 +172,7 @@ internal static class Program
                 }
             }
         });
+        _ = Task.Run(() => LocationHandoff.Listen(locationPipe, user, session, app));
         return app.Run();
     }
 
@@ -516,6 +539,14 @@ internal sealed class BrowserApplication : Application
         PresentBrowser(window, focusTarget: location != null ? window.Current : null);
     }
 
+    internal async Task<bool> HandleLocationHandoff(string directory, string? file)
+    {
+        if (Stopping || !await PreferredBrowser().ReceiveExternal(directory, file == null ? [] : [file])) return false;
+
+        LogHandoff([$"{DateTimeOffset.Now:O} 跨权限定位成功，进程={Environment.ProcessId}，目录={JsonSerializer.Serialize(directory)}，文件={JsonSerializer.Serialize(file)}"]);
+        return true;
+    }
+
     internal Func<string, Task> NativeNetworkOpener { get; set; } = DispatchNativeLocation;
 
     private static Task DispatchNativeLocation(string target) => ShellAccess.Run(() =>
@@ -546,6 +577,7 @@ internal sealed class BrowserApplication : Application
     }
 
     internal void UpdateShellWindows() => shellSelection?.Update();
+    internal void ShellTaskbarCreated() => shellSelection?.CheckDesktop();
 
     internal static bool PresentBrowser(MainWindow window, Action<ForegroundAttempt>? report = null, Func<IntPtr, bool>? mayActivate = null, BrowserTab? focusTarget = null)
     {

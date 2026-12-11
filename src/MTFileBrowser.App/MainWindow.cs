@@ -1503,6 +1503,11 @@ internal sealed partial class MainWindow : Window
 
     private IntPtr WindowMessage(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled)
     {
+        if (msg == ShellSelectionService.TaskbarCreatedMessage)
+        {
+            App.ShellTaskbarCreated();
+        }
+
         if (msg == 0x031d)
         {
             FileIconImage.ReconcileCutClipboard();

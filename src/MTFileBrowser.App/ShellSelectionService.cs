@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Interop;
+using System.Windows.Threading;
 
 namespace MTFileBrowser.App;
 
@@ -9,11 +10,42 @@ internal sealed class ShellSelectionService : IDisposable
 {
     private readonly BrowserApplication app;
     private readonly Dictionary<BrowserTab, ShellSelectionBridge> views = [];
+    private readonly DispatcherTimer desktopWatch;
     private IShellWindowsRegistration? windows;
+    private uint desktopProcess;
+    private long retryAt;
+    private int retryDelay;
     private bool updating;
+    internal static readonly int TaskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegisterWindowMessage(string name);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
     internal ShellSelectionService(BrowserApplication app)
     {
         this.app = app;
+        desktopWatch = new DispatcherTimer(DispatcherPriority.Background, app.Dispatcher) { Interval = TimeSpan.FromSeconds(2) };
+        desktopWatch.Tick += (_, _) => CheckDesktop();
+        desktopWatch.Start();
+    }
+
+    private static uint DesktopProcess()
+    {
+        var shell = GetShellWindow();
+        return shell != IntPtr.Zero && GetWindowThreadProcessId(shell, out uint process) != 0 ? process : 0;
+    }
+
+    internal void CheckDesktop()
+    {
+        if (!app.Settings.TakeoverEnabled || app.Stopping) return;
+        if (DesktopProcess() != desktopProcess || retryAt != 0 && Environment.TickCount64 >= retryAt)
+        {
+            app.Dispatcher.BeginInvoke(DispatcherPriority.Background, Update);
+        }
     }
 
     internal void Update()
@@ -26,7 +58,29 @@ internal sealed class ShellSelectionService : IDisposable
         updating = true;
         try
         {
-            var wanted = app.Settings.TakeoverEnabled && !app.Stopping ? app.Browsers.SelectMany(owner => owner.AllTabs.Where(tab => tab.List.ItemsSource != null && !tab.IsSearch && !Locations.IsZip(tab.Location)).Select(tab => (Owner: owner, Tab: tab))).ToArray() : [];
+            if (!app.Settings.TakeoverEnabled || app.Stopping)
+            {
+                ClearRegistration(revoke: desktopProcess == DesktopProcess());
+                retryAt = 0;
+                return;
+            }
+
+            uint currentDesktop = DesktopProcess();
+            if (currentDesktop != desktopProcess)
+            {
+                if (desktopProcess != 0)
+                {
+                    ClearRegistration(revoke: false);
+                    app.LogHandoff([$"{DateTimeOffset.Now:O} 桌面 Explorer 已更换：{desktopProcess} → {currentDesktop}"]);
+                }
+                desktopProcess = currentDesktop;
+                retryAt = 0;
+                retryDelay = 0;
+            }
+
+            if (desktopProcess == 0 || retryAt != 0 && Environment.TickCount64 < retryAt) return;
+
+            var wanted = app.Browsers.SelectMany(owner => owner.AllTabs.Where(tab => tab.List.ItemsSource != null && !tab.IsSearch && !Locations.IsZip(tab.Location)).Select(tab => (Owner: owner, Tab: tab))).ToArray();
             foreach (var entry in views.ToArray())
             {
                 if (!wanted.Any(value => value.Tab == entry.Key && value.Owner == entry.Value.Owner && Locations.Same(value.Tab.Location, entry.Value.Location)))
@@ -41,15 +95,35 @@ internal sealed class ShellSelectionService : IDisposable
                 if (!views.ContainsKey(pair.Tab))
                 {
                     windows ??= (IShellWindowsRegistration)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"))!)!;
-                    var bridge = new ShellSelectionBridge(app, pair.Owner, pair.Tab, windows);
-                    views.Add(pair.Tab, bridge);
+                    try
+                    {
+                        var bridge = new ShellSelectionBridge(app, pair.Owner, pair.Tab, windows);
+                        views.Add(pair.Tab, bridge);
+                    }
+                    catch (Exception ex) when (!ConnectionLost(ex))
+                    {
+                        app.Store.Log(ex, "登记目录视图 " + pair.Tab.Location);
+                    }
                 }
             }
+
+            if (retryAt != 0)
+            {
+                app.LogHandoff([$"{DateTimeOffset.Now:O} Explorer 连接已恢复，已登记 {views.Count} 个标签"]);
+                retryAt = 0;
+            }
+            retryDelay = 0;
         }
         catch (Exception ex)
         {
             app.Store.Log(ex, "登记系统文件定位视图");
             app.LogHandoff([$"{DateTimeOffset.Now:O} 主流程视图登记失败：{ex.GetType().Name} 0x{ex.HResult:X8} {ex.Message}"]);
+            if (ConnectionLost(ex) || windows == null)
+            {
+                ClearRegistration(revoke: false);
+                retryDelay = retryDelay == 0 ? 1000 : Math.Min(10000, retryDelay * 2);
+                retryAt = Environment.TickCount64 + retryDelay;
+            }
         }
         finally
         {
@@ -57,11 +131,20 @@ internal sealed class ShellSelectionService : IDisposable
         }
     }
 
+    internal static bool ConnectionLost(Exception ex) => ex.HResult is unchecked((int)0x800706BA) or unchecked((int)0x800706BE)
+        or unchecked((int)0x800706BF) or unchecked((int)0x80010108) or unchecked((int)0x800401FD);
+
     public void Dispose()
+    {
+        desktopWatch.Stop();
+        ClearRegistration(revoke: desktopProcess == DesktopProcess());
+    }
+
+    private void ClearRegistration(bool revoke)
     {
         foreach (var bridge in views.Values)
         {
-            bridge.Dispose();
+            bridge.Dispose(revoke);
         }
 
         views.Clear();
@@ -231,9 +314,9 @@ public sealed class ShellSelectionBridge : IShellBrowserApplication, IShellSelec
 
             Log($"视图登记完成，凭据={cookie}，标签={tab.Id}");
         }
-        catch
+        catch (Exception ex)
         {
-            Dispose();
+            Dispose(revoke: !ShellSelectionService.ConnectionLost(ex));
             throw;
         }
     }
@@ -703,7 +786,9 @@ public sealed class ShellSelectionBridge : IShellBrowserApplication, IShellSelec
     public int GetFullScreen(out bool full) => GetStatusBar(out full);
     public int PutFullScreen(bool full) => NotImplemented;
 
-    public void Dispose()
+    public void Dispose() => Dispose(revoke: true);
+
+    internal void Dispose(bool revoke)
     {
         if (disposed)
         {
@@ -711,7 +796,7 @@ public sealed class ShellSelectionBridge : IShellBrowserApplication, IShellSelec
         }
 
         disposed = true;
-        if (registered)
+        if (registered && revoke)
         {
             try
             {
